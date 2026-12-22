@@ -156,7 +156,10 @@ fun RecordingRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             T(r.name, Type.bodyMedium, maxLines = 1)
-            T(meta(r), Type.small, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T(where(r), Type.small.copy(color = Ink.lilac, fontWeight = FontWeight.Medium), maxLines = 1)
+                T(" · " + meta(r), Type.small, maxLines = 1)
+            }
         }
         Spacer(Modifier.width(8.dp))
         if (transcribed) {
@@ -170,12 +173,39 @@ fun RecordingRow(
     }
 }
 
+/** Where the recording came from: the app or folder people know. */
+fun where(r: Recording): String = when (r.source) {
+    Source.Other, Source.Picked -> r.folder.substringAfterLast('/').ifEmpty { r.source.label }.let { folderLabel(it) }
+    else -> r.source.label
+}
+
+private fun folderLabel(name: String): String = when (name.lowercase()) {
+    "download" -> "הורדות"
+    "music" -> "מוזיקה"
+    "recordings" -> "הקלטות"
+    "documents" -> "מסמכים"
+    "0" -> "הזיכרון של הטלפון"
+    else -> name
+}
+
+/** The time of day, the length and the format, after the source. */
 fun meta(r: Recording): String {
     val parts = ArrayList<String>()
-    parts.add(r.ext.uppercase(Locale.ROOT))
+    parts.add(clock(r.modified))
     if (r.durationMs > 0) parts.add(duration(r.durationMs))
-    parts.add(r.source.label)
+    parts.add(r.ext.uppercase(Locale.ROOT))
     return parts.joinToString(" · ")
+}
+
+fun clock(time: Long): String {
+    val c = Calendar.getInstance().apply { timeInMillis = time }
+    return String.format(Locale.ROOT, "%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
+}
+
+fun size(bytes: Long): String = when {
+    bytes >= 1_000_000 -> String.format(Locale.ROOT, "%.1f MB", bytes / 1_000_000.0)
+    bytes > 0 -> "${bytes / 1000} KB"
+    else -> ""
 }
 
 fun duration(ms: Long): String {

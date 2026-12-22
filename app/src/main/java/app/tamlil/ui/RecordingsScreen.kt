@@ -172,6 +172,9 @@ fun SearchField(value: String, onChange: (String) -> Unit) {
                 cursorBrush = SolidColor(Ink.lilac), modifier = Modifier.fillMaxWidth(),
             )
         }
+        if (value.isNotEmpty()) {
+            T("נקה", Type.label.copy(color = Ink.lilac), Modifier.tap { onChange("") }.padding(start = 10.dp, top = 8.dp, bottom = 8.dp))
+        }
     }
 }
 

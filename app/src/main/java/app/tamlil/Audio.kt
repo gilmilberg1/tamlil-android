@@ -53,7 +53,7 @@ object Audio {
      * Decodes any audio Android can read (AMR, OPUS/OGG, M4A/AAC, MP3, WAV, 3GP, FLAC...)
      * to 16 kHz mono. [onProgress] gets 0..1 as the file is read.
      */
-    fun decode(context: Context, uri: Uri, tmp: File, onProgress: (Float) -> Unit = {}): Pcm {
+    fun decode(context: Context, uri: Uri, tmp: File, cancelled: () -> Boolean = { false }, onProgress: (Float) -> Unit = {}): Pcm {
         val ex = MediaExtractor()
         ex.setDataSource(context, uri, null)
         var track = -1
@@ -115,6 +115,7 @@ object Audio {
         var outputDone = false
         try {
             while (!outputDone) {
+                if (cancelled()) throw kotlinx.coroutines.CancellationException("stopped")
                 if (!inputDone) {
                     val ii = codec.dequeueInputBuffer(10_000)
                     if (ii >= 0) {

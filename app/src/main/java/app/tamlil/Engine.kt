@@ -58,79 +58,104 @@ class Engine(private val context: Context, private val store: Store) {
     private var job: Job? = null
     @Volatile private var useWav = false
 
+    /** Every run has its own number; a stopped run can no longer touch the screen. */
+    @Volatile private var run = 0L
+
+    private fun set(id: Long, f: (Progress) -> Progress) {
+        synchronized(this) {
+            if (id != run) return
+            _progress.value?.let { _progress.value = f(it) }
+        }
+    }
+
     fun refreshLeft() {
         scope.launch { Api.left()?.let { _left.value = it } }
     }
 
     fun start(recordings: List<Recording>) {
-        synchronized(queue) { queue.addAll(recordings) }
-        if (job?.isActive != true) job = scope.launch { runQueue() }
-        else _progress.value = _progress.value?.copy(queued = synchronized(queue) { queue.size })
+        val p = _progress.value
+        val running = job?.isActive == true && p != null && (p.phase == Progress.Phase.Reading || p.phase == Progress.Phase.Sending)
+        synchronized(queue) {
+            for (r in recordings) {
+                if (queue.none { it.key == r.key } && !(running && p?.recording?.key == r.key)) queue.add(r)
+            }
+        }
+        if (running) {
+            set(run) { it.copy(queued = synchronized(queue) { queue.size }) }
+            return
+        }
+        job?.cancel()
+        val id = synchronized(this) { ++run }
+        job = scope.launch { runQueue(id) }
     }
 
     fun stop() {
         synchronized(queue) { queue.clear() }
+        synchronized(this) {
+            run++
+            _progress.value = null
+        }
         job?.cancel()
         job = null
-        _progress.value = null
     }
 
     fun dismiss() {
         if (_progress.value?.phase == Progress.Phase.Done || _progress.value?.phase == Progress.Phase.Failed) _progress.value = null
     }
 
-    private suspend fun runQueue() {
-        while (true) {
+    private suspend fun runQueue(id: Long) {
+        while (id == run) {
             val r = synchronized(queue) { queue.removeFirstOrNull() } ?: break
-            runOne(r)
+            runOne(id, r)
         }
     }
 
-    private suspend fun runOne(r: Recording) {
+    private suspend fun runOne(id: Long, r: Recording) {
         val queued = synchronized(queue) { queue.size }
-        _progress.value = Progress(r, Progress.Phase.Reading, queued = queued)
+        synchronized(this) { if (id == run) _progress.value = Progress(r, Progress.Phase.Reading, queued = queued) else return }
         val tmp = File(context.cacheDir, "pcm-${System.nanoTime()}.raw")
         try {
-            val pcm = Audio.decode(context, r.uri, tmp) { f ->
-                _progress.value = _progress.value?.copy(decoded = f)
-            }
+            val pcm = Audio.decode(context, r.uri, tmp, { id != run }) { f -> set(id) { it.copy(decoded = f) } }
             val pieces = Audio.split(pcm)
             if (pieces.isEmpty()) {
-                finish(r, pcm, emptyList())
+                finish(id, r, pcm, emptyList())
                 return
             }
-            _progress.value = _progress.value?.copy(phase = Progress.Phase.Sending, total = pieces.size)
+            set(id) { it.copy(phase = Progress.Phase.Sending, total = pieces.size) }
             val results = arrayOfNulls<List<Segment>>(pieces.size)
             val gate = Semaphore(6)
-            coroutinesFor(pieces, gate, pcm, results)
+            coroutinesFor(id, pieces, gate, pcm, results)
+            if (id != run) return
             val all = ArrayList<Segment>()
             pieces.forEach { p -> results[p.index]?.let { all.addAll(it) } }
-            finish(r, pcm, all)
+            finish(id, r, pcm, all)
         } catch (e: Api.Refused) {
             val msg = if (e.error == "daily_limit") "נגמרו הדקות של היום. אפשר להמשיך מחר אחרי 02:00."
             else "השירות לא הצליח לתמלל את ההקלטה הזאת (${e.code})."
-            _progress.value = _progress.value?.copy(phase = Progress.Phase.Failed, error = msg)
+            set(id) { it.copy(phase = Progress.Phase.Failed, error = msg) }
             if (e.left != null) _left.value = e.left
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: java.io.IOException) {
-            _progress.value = _progress.value?.copy(phase = Progress.Phase.Failed, error = "אין חיבור לאינטרנט, או שהחיבור נפל. אפשר לנסות שוב.")
+            set(id) { it.copy(phase = Progress.Phase.Failed, error = "אין חיבור לאינטרנט, או שהחיבור נפל. אפשר לנסות שוב.") }
         } catch (e: Exception) {
-            _progress.value = _progress.value?.copy(phase = Progress.Phase.Failed, error = "לא הצלחתי לקרוא את הקובץ הזה.")
+            set(id) { it.copy(phase = Progress.Phase.Failed, error = "לא הצלחתי לקרוא את הקובץ הזה.") }
         } finally {
             tmp.delete()
         }
     }
 
-    private suspend fun coroutinesFor(pieces: List<Piece>, gate: Semaphore, pcm: Pcm, results: Array<List<Segment>?>) {
+    private suspend fun coroutinesFor(id: Long, pieces: List<Piece>, gate: Semaphore, pcm: Pcm, results: Array<List<Segment>?>) {
         kotlinx.coroutines.coroutineScope {
             pieces.map { p ->
                 async(Dispatchers.IO) {
                     gate.withPermit {
-                        val segs = sendPiece(pcm, p)
+                        if (id != run) throw kotlinx.coroutines.CancellationException("stopped")
+                        val segs = sendPiece(id, pcm, p)
                         results[p.index] = segs
                         val done = results.count { it != null }
-                        _progress.value = _progress.value?.copy(done = done, partial = partialText(results))
+                        val text = partialText(results)
+                        set(id) { it.copy(done = done, partial = text) }
                     }
                 }
             }.awaitAll()
@@ -147,10 +172,11 @@ class Engine(private val context: Context, private val store: Store) {
         return sb.toString().trim()
     }
 
-    private suspend fun sendPiece(pcm: Pcm, p: Piece): List<Segment> {
+    private suspend fun sendPiece(id: Long, pcm: Pcm, p: Piece): List<Segment> {
         val samples = pcm.read(p.start, p.count)
         var attempt = 0
         while (true) {
+            if (id != run) throw kotlinx.coroutines.CancellationException("stopped")
             val wav = useWav
             val bytes = if (wav) Audio.encodeWav(samples)
             else Audio.encodeM4a(samples, File(context.cacheDir, "piece-${p.index}-${System.nanoTime()}.m4a"))
@@ -169,11 +195,11 @@ class Engine(private val context: Context, private val store: Store) {
                 if (++attempt >= 3) throw e
             }
             delay(1500L * attempt)
-            if (!scope.isActive) throw java.io.IOException("stopped")
         }
     }
 
-    private fun finish(r: Recording, pcm: Pcm, segments: List<Segment>) {
+    private fun finish(id: Long, r: Recording, pcm: Pcm, segments: List<Segment>) {
+        if (id != run) return
         val t = Transcript(
             id = Store.newId(), key = r.key, uri = r.uri.toString(), title = r.name, ext = r.ext,
             durationMs = if (r.durationMs > 0) r.durationMs else (pcm.seconds * 1000).toLong(),
@@ -181,6 +207,6 @@ class Engine(private val context: Context, private val store: Store) {
         )
         store.save(t)
         _saved.value = _saved.value + 1
-        _progress.value = _progress.value?.copy(phase = Progress.Phase.Done, done = _progress.value?.total ?: 0, result = t)
+        set(id) { it.copy(phase = Progress.Phase.Done, done = it.total, result = t) }
     }
 }

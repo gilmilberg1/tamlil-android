@@ -53,5 +53,15 @@
                 <data android:scheme="file" android:mimeType="audio/*" />
             </intent-filter>
         </activity>
+        <!-- Hands a Word or text file of a transcript to WhatsApp, mail or any app. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.tamlil.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

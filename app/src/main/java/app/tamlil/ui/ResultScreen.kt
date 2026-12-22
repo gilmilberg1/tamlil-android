@@ -33,6 +33,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import app.tamlil.Transcript
 import java.util.Locale
 
@@ -45,6 +50,7 @@ class ResultActions(
     val onSave: () -> Unit = {},
     val onPlayPause: () -> Unit = {},
     val onSeek: (Long) -> Unit = {},
+    val onSeekFraction: (Float) -> Unit = {},
     val onDelete: () -> Unit = {},
 )
 
@@ -55,7 +61,8 @@ private fun stamp(sec: Double): String {
 }
 
 @Composable
-fun ResultScreen(t: Transcript, player: PlayerState, a: ResultActions, notice: String? = null) {
+fun ResultScreen(t: Transcript, player: PlayerState, a: ResultActions, notice: String? = null, sourceLabel: String? = null, sheet: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {}) {
+    var confirmDelete by androidx.compose.runtime.saveable.rememberSaveable(t.id) { androidx.compose.runtime.mutableStateOf(false) }
     val list = rememberLazyListState()
     val pos = player.positionMs / 1000.0
     val current = t.segments.indexOfLast { it.start <= pos }.takeIf { player.playing || player.positionMs > 0 } ?: -1
@@ -73,6 +80,20 @@ fun ResultScreen(t: Transcript, player: PlayerState, a: ResultActions, notice: S
                         Spacer(Modifier.width(6.dp))
                         T("· ${duration(t.durationMs)} · ${String.format(Locale.ROOT, "%,d", t.words)} מילים", Type.small)
                     }
+                    if (sourceLabel != null) T(sourceLabel, Type.small.copy(color = Ink.lilac), maxLines = 1)
+                }
+                Spacer(Modifier.width(8.dp))
+                if (confirmDelete) {
+                    T(
+                        "למחוק?", Type.label.copy(color = Ink.danger, fontWeight = FontWeight.Bold),
+                        Modifier.clip(RoundedCornerShape(50)).glass(RoundedCornerShape(50), rim = Ink.danger.copy(alpha = 0.6f))
+                            .clickable { a.onDelete() }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                } else {
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape).glass(CircleShape).clickable { confirmDelete = true },
+                        contentAlignment = Alignment.Center,
+                    ) { LineIcon(Icons.trash, Ink.textSoft, 20.dp) }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -110,6 +131,7 @@ fun ResultScreen(t: Transcript, player: PlayerState, a: ResultActions, notice: S
             }
         }
         if (player.available) PlayerBar(player, a, Modifier.align(Alignment.BottomCenter))
+        sheet()
     }
 }
 
@@ -134,12 +156,26 @@ private fun PlayerBar(p: PlayerState, a: ResultActions, modifier: Modifier) {
             LineIcon(if (p.playing) Icons.pause else Icons.play, Ink.onPrimary, 18.dp, stroke = 3f)
         }
         Spacer(Modifier.width(12.dp))
-        val f = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
-        Box(Modifier.weight(1f).height(24.dp), contentAlignment = Alignment.CenterStart) {
-            Box(Modifier.fillMaxWidth().height(4.dp).background(Ink.lavender.copy(alpha = 0.2f), RoundedCornerShape(2.dp)))
-            Box(Modifier.fillMaxWidth(f).height(4.dp).background(Ink.lavender, RoundedCornerShape(2.dp)))
-        }
+        SeekBar(p, a.onSeekFraction, Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         T("${duration(p.positionMs)} / ${duration(p.durationMs)}", Type.small.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
+    }
+}
+
+/** A thin line of light; tap or drag anywhere on it to jump (right is the start, like the text). */
+@Composable
+fun SeekBar(p: PlayerState, onSeekFraction: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val f = if (p.durationMs > 0) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    fun at(x: Float, w: Int): Float = (if (rtl) 1f - x / w else x / w).coerceIn(0f, 1f)
+    Box(
+        modifier
+            .height(32.dp)
+            .pointerInput(rtl) { detectTapGestures { o -> onSeekFraction(at(o.x, size.width)) } }
+            .pointerInput(rtl) { detectHorizontalDragGestures { change, _ -> onSeekFraction(at(change.position.x, size.width)) } },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(4.dp).background(Ink.lavender.copy(alpha = 0.2f), RoundedCornerShape(2.dp)))
+        Box(Modifier.fillMaxWidth(f).height(4.dp).background(Ink.lavender, RoundedCornerShape(2.dp)))
     }
 }

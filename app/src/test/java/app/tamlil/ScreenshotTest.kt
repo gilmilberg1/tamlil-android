@@ -18,6 +18,12 @@ import app.tamlil.ui.Tab
 import app.tamlil.ui.TamlilTheme
 import app.tamlil.ui.TranscriptsScreen
 import app.tamlil.ui.WorkingScreen
+import app.tamlil.ui.RecordingSheet
+import app.tamlil.ui.OptionSheet
+import app.tamlil.ui.Icons
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
 import org.junit.Test
@@ -95,7 +101,22 @@ class ScreenshotTest {
     }
 
     @Test fun result() = shot("4-result") {
-        ResultScreen(transcript, PlayerState(playing = true, positionMs = 252_000, durationMs = 1_300_000), ResultActions())
+        ResultScreen(transcript, PlayerState(playing = true, positionMs = 252_000, durationMs = 1_300_000), ResultActions(), sourceLabel = "מקור: מקליט · MIUI/sound_recorder")
+    }
+
+    @Test fun details() = shot("7-details") {
+        Box(Modifier.fillMaxSize()) {
+            RecordingsScreen(RecordingsState(recs, setOf(recs[1].key), leftMinutes = 196), RecordingsActions()) { GlassNavBar(Tab.Recordings, {}) }
+            RecordingSheet(recs[0].copy(fileName = "Recording_20261222_143201.amr"), false, PlayerState(positionMs = 40_000, durationMs = 192_000), {}, {}, {}, {}, {})
+        }
+    }
+
+    @Test fun share() = shot("8-share") {
+        Box(Modifier.fillMaxSize()) {
+            ResultScreen(transcript, PlayerState(durationMs = 1_300_000), ResultActions(), sourceLabel = "מקור: מקליט · MIUI/sound_recorder") {
+                OptionSheet("לשתף את התמלול", listOf(Icons.lines to "שתף כטקסט", Icons.download to "שתף כקובץ Word", Icons.copy to "שתף כקובץ טקסט"), {}, {})
+            }
+        }
     }
 
     @Test fun access() = shot("5-access") { AccessScreen({}, {}) }

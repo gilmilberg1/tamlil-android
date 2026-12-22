@@ -52,6 +52,9 @@ import app.tamlil.ui.Tab
 import app.tamlil.ui.TamlilTheme
 import app.tamlil.ui.TranscriptsScreen
 import app.tamlil.ui.WorkingScreen
+import app.tamlil.ui.OptionSheet
+import app.tamlil.ui.RecordingSheet
+import app.tamlil.ui.Icons
 import app.tamlil.ui.folderItems
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,6 +147,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var lastRun by remember { mutableStateOf<List<Recording>>(emptyList()) }
     var access by remember { mutableStateOf(hasAudioAccess(context)) }
+    var details by remember { mutableStateOf<Recording?>(null) }
 
     val progress by engine.progress.collectAsState()
     val left by engine.left.collectAsState()
@@ -221,8 +225,9 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
         screen = Screen.Main
     }
 
-    BackHandler(enabled = screen != Screen.Main || selected.isNotEmpty() || folder != null || tab != Tab.Recordings) {
+    BackHandler(enabled = details != null || screen != Screen.Main || selected.isNotEmpty() || folder != null || tab != Tab.Recordings) {
         when {
+            details != null -> details = null
             screen is Screen.Result -> screen = Screen.Main
             screen == Screen.Working -> screen = Screen.Main
             screen == Screen.Access -> { store.accessAsked = true; screen = Screen.Main }
@@ -285,10 +290,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
                             onQuery = { query = it },
                             onSource = { source = it },
                             onClearFolder = { folder = null },
-                            onOpen = { r ->
-                                val done = transcripts.firstOrNull { it.key == r.key }
-                                if (done != null) screen = Screen.Result(done.id) else transcribe(listOf(r))
-                            },
+                            onOpen = { r -> details = r },
                             onToggle = { r -> selected = if (r.key in selected) selected - r.key else selected + r.key },
                             onTranscribe = { transcribe(it) },
                             onClearSelection = { selected = emptySet() },
@@ -311,6 +313,19 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
                 )
             }
         }
+        val d = details
+        if (d != null && screen == Screen.Main) {
+            val done = transcripts.firstOrNull { it.key == d.key }
+            val player = rememberPlayer(d.uri.toString(), d.durationMs)
+            RecordingSheet(
+                d, done != null, player.state,
+                onPlayPause = { player.toggle() },
+                onSeekFraction = { player.seekFraction(it) },
+                onTranscribe = { details = null; transcribe(listOf(d)) },
+                onOpenTranscript = { details = null; if (done != null) screen = Screen.Result(done.id) },
+                onDismiss = { details = null },
+            )
+        }
     }
 }
 
@@ -318,77 +333,60 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
 private fun ResultRoute(t: Transcript, onBack: () -> Unit, onDeleted: () -> Unit) {
     val context = LocalContext.current
     var notice by remember(t.id) { mutableStateOf<String?>(null) }
-    var player by remember(t.id) { mutableStateOf(PlayerState()) }
-    val mp = remember(t.id) {
-        runCatching {
-            MediaPlayer().apply {
-                setDataSource(context, Uri.parse(t.uri))
-                prepare()
-            }
-        }.getOrNull()
-    }
-    DisposableEffect(t.id) {
-        player = PlayerState(durationMs = mp?.duration?.toLong() ?: t.durationMs, available = mp != null)
-        mp?.setOnCompletionListener { player = player.copy(playing = false) }
-        onDispose { runCatching { mp?.release() } }
-    }
-    LaunchedEffect(player.playing) {
-        while (player.playing && mp != null) {
-            player = player.copy(positionMs = mp.currentPosition.toLong())
-            delay(250)
-        }
-    }
+    var sheet by remember(t.id) { mutableStateOf(0) } // 0 none, 1 share, 2 save
+    val player = rememberPlayer(t.uri, t.durationMs)
     LaunchedEffect(notice) { if (notice != null) { delay(2500); notice = null } }
+    BackHandler(enabled = sheet != 0) { sheet = 0 }
+
+    val src = sourceFor(t.key)
+    val folder = if (t.key.startsWith("/")) t.key.substringBeforeLast('/').removePrefix("/storage/emulated/0/") else ""
+    val label = (if (src == Source.Other) folder.substringAfterLast('/').ifEmpty { null } else src.label)
+        ?.let { "מקור: $it" + if (folder.isNotEmpty() && src != Source.Other) " · $folder" else "" }
 
     ResultScreen(
-        t, player,
+        t, player.state,
         ResultActions(
             onBack = onBack,
             onCopy = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText(t.title, plain(t)))
+                cm.setPrimaryClip(ClipData.newPlainText(t.title, Export.plain(t)))
                 notice = "הטקסט הועתק"
             },
-            onShare = {
-                val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, plain(t)).putExtra(Intent.EXTRA_SUBJECT, t.title)
-                context.startActivity(Intent.createChooser(i, "שתף תמלול"))
-            },
-            onSave = { notice = if (saveTxt(context, t)) "נשמר בהורדות, בתיקייה Tamlil" else "לא הצלחתי לשמור את הקובץ" },
-            onPlayPause = {
-                if (mp != null) {
-                    if (mp.isPlaying) { mp.pause(); player = player.copy(playing = false) }
-                    else { mp.start(); player = player.copy(playing = true) }
-                }
-            },
-            onSeek = { ms ->
-                if (mp != null) {
-                    mp.seekTo(ms.toInt())
-                    if (!mp.isPlaying) mp.start()
-                    player = player.copy(playing = true, positionMs = ms)
-                }
-            },
+            onShare = { sheet = 1 },
+            onSave = { sheet = 2 },
+            onPlayPause = { player.toggle() },
+            onSeek = { ms -> player.seekTo(ms) },
+            onSeekFraction = { f -> player.seekFraction(f) },
             onDelete = onDeleted,
         ),
-        notice,
-    )
-}
-
-private fun plain(t: Transcript): String = t.segments.joinToString("\n") { it.text }
-
-private fun saveTxt(context: Context, t: Transcript): Boolean = runCatching {
-    val name = t.title.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim().ifEmpty { "תמלול" } + ".txt"
-    val bytes = plain(t).toByteArray()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val v = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Tamlil")
+        notice, label,
+    ) {
+        when (sheet) {
+            1 -> OptionSheet(
+                "לשתף את התמלול",
+                listOf(Icons.lines to "שתף כטקסט", Icons.download to "שתף כקובץ Word", Icons.copy to "שתף כקובץ טקסט"),
+                onPick = { i ->
+                    sheet = 0
+                    runCatching {
+                        when (i) {
+                            0 -> Export.shareText(context, t)
+                            1 -> Export.shareFile(context, t, Export.Kind.Word)
+                            else -> Export.shareFile(context, t, Export.Kind.Text)
+                        }
+                    }.onFailure { notice = "לא הצלחתי לשתף" }
+                },
+                onDismiss = { sheet = 0 },
+            )
+            2 -> OptionSheet(
+                "לשמור בהורדות",
+                listOf(Icons.download to "שמור כקובץ Word", Icons.lines to "שמור כקובץ טקסט"),
+                onPick = { i ->
+                    sheet = 0
+                    val k = if (i == 0) Export.Kind.Word else Export.Kind.Text
+                    notice = if (Export.save(context, t, k)) "נשמר בהורדות, בתיקייה Tamlil" else "לא הצלחתי לשמור את הקובץ"
+                },
+                onDismiss = { sheet = 0 },
+            )
         }
-        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
-        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
-    } else {
-        val dir = java.io.File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Tamlil").apply { mkdirs() }
-        java.io.File(dir, name).writeBytes(bytes)
     }
-    true
-}.getOrDefault(false)
+}

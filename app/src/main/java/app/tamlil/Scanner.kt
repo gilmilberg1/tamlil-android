@@ -56,7 +56,7 @@ class Scanner(private val context: Context, private val store: Store) {
                     key = path, uri = Uri.fromFile(f), name = displayName(name, src),
                     folder = f.parentFile?.absolutePath ?: "", ext = ext, sizeBytes = f.length(),
                     modified = f.lastModified(), source = src,
-                    durationMs = store.cachedDuration(path, f.lastModified()) ?: 0,
+                    durationMs = store.cachedDuration(path, f.lastModified()) ?: 0, fileName = name,
                 )
             }
         }
@@ -83,7 +83,7 @@ class Scanner(private val context: Context, private val store: Store) {
                 out[key] = Recording(
                     key = key, uri = uri, name = displayName(name, src), folder = File(path).parent ?: "",
                     ext = ext, sizeBytes = c.getLong(3), modified = c.getLong(4) * 1000, source = src,
-                    durationMs = c.getLong(5),
+                    durationMs = c.getLong(5), fileName = name,
                 )
             }
         }
@@ -105,7 +105,7 @@ class Scanner(private val context: Context, private val store: Store) {
             out[key] = Recording(
                 key = key, uri = f.uri, name = displayName(name, src), folder = label, ext = ext,
                 sizeBytes = f.length(), modified = f.lastModified(), source = src,
-                durationMs = store.cachedDuration(key, f.lastModified()) ?: 0,
+                durationMs = store.cachedDuration(key, f.lastModified()) ?: 0, fileName = name,
             )
         }
     }
@@ -153,7 +153,7 @@ class Scanner(private val context: Context, private val store: Store) {
         val src = sourceFor(name).let { if (it == Source.Other) Source.Shared else it }
         return Recording(
             key = uri.toString(), uri = uri, name = displayName(name, src), folder = "", ext = ext,
-            sizeBytes = size, modified = System.currentTimeMillis(), source = src, durationMs = durationOf(uri),
+            sizeBytes = size, modified = System.currentTimeMillis(), source = src, durationMs = durationOf(uri), fileName = name,
         )
     }
 }

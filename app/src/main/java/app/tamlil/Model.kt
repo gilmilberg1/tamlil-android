@@ -25,6 +25,8 @@ data class Recording(
     val modified: Long,
     val source: Source,
     val durationMs: Long = 0,
+    /** The file's own name, as it is on the phone. */
+    val fileName: String = "",
 )
 
 data class Segment(val start: Double, val end: Double, val text: String)
