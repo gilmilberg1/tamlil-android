@@ -1,0 +1,69 @@
+name: build
+
+on:
+  push:
+    paths-ignore:
+      - "dist/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build unsigned release APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease 2>&1 | tee build.log
+
+      # Render the real screens (Robolectric + Roborazzi), to compare them with the design.
+      - name: Screenshots of the real screens
+        if: always()
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest > test.log 2>&1 || echo "screenshot tests failed" >> test.log
+          tail -60 test.log
+          mkdir -p shots
+          cp -r app/build/screenshots/* shots/ 2>/dev/null || true
+          cp -r app/build/reports/tests shots/test-report 2>/dev/null || true
+          cp test.log shots/ || true
+          (cd shots && zip -qr ../screenshots.zip .)
+
+      # The APK is signed outside CI with a key that never enters this public repo.
+      # This draft release only carries the unsigned build for that step; drafts are not public.
+      - name: Upload unsigned build to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT="${GITHUB_SHA::7}"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "tamlil-unsigned-$SHORT.apk"
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/lib/apksigner.jar | sort -V | tail -1)
+          cp "$APKSIGNER" apksigner.jar
+          ASSETS="tamlil-unsigned-$SHORT.apk apksigner.jar build.log"
+          [ -f screenshots.zip ] && ASSETS="$ASSETS screenshots.zip"
+          gh release create "ci-$SHORT" $ASSETS \
+            --draft --title "CI build $SHORT" --notes "Unsigned build, not for install." --target "$GITHUB_SHA"
+
+      - name: Upload log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT="${GITHUB_SHA::7}"
+          touch build.log
+          FILES="build.log"
+          [ -f screenshots.zip ] && FILES="$FILES screenshots.zip"
+          gh release create "ci-fail-$SHORT" $FILES \
+            --draft --title "CI failure $SHORT" --notes "Build failed." --target "$GITHUB_SHA"

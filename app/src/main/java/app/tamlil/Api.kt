@@ -1,0 +1,61 @@
+package app.tamlil
+
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** The transcription service in gil's Cloudflare account (Workers AI, Whisper large v3 turbo). */
+object Api {
+    const val BASE = "https://tamlil.gilmilberg1.workers.dev"
+
+    class Refused(val code: Int, val error: String, val left: Int?) : IOException("$code $error")
+
+    data class Answer(val segments: List<Segment>, val left: Int?)
+
+    fun transcribe(device: String, seconds: Double, audio: ByteArray, contentType: String): Answer {
+        val secs = kotlin.math.ceil(seconds).toInt().coerceAtLeast(1)
+        val c = URL("$BASE/transcribe?device=$device&seconds=$secs").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.connectTimeout = 15_000
+        c.readTimeout = 90_000
+        c.setRequestProperty("content-type", contentType)
+        c.setFixedLengthStreamingMode(audio.size)
+        try {
+            c.outputStream.use { it.write(audio) }
+            val code = c.responseCode
+            val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            val o = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+            if (code !in 200..299) {
+                throw Refused(code, o.optString("error", "http_$code"), if (o.has("left")) o.optInt("left") else null)
+            }
+            val a = o.optJSONArray("segments")
+            val segs = ArrayList<Segment>()
+            if (a != null && a.length() > 0) {
+                for (i in 0 until a.length()) {
+                    val s = a.getJSONObject(i)
+                    segs.add(Segment(s.optDouble("start"), s.optDouble("end"), s.optString("text")))
+                }
+            } else {
+                val t = o.optString("text").trim()
+                if (t.isNotEmpty()) segs.add(Segment(0.0, seconds, t))
+            }
+            return Answer(segs, if (o.has("left")) o.optInt("left") else null)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Seconds of transcription left today for the whole account, or null when offline. */
+    fun left(): Int? = runCatching {
+        val c = URL("$BASE/quota").openConnection() as HttpURLConnection
+        c.connectTimeout = 8_000
+        c.readTimeout = 8_000
+        try {
+            JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optInt("left")
+        } finally {
+            c.disconnect()
+        }
+    }.getOrNull()
+}
