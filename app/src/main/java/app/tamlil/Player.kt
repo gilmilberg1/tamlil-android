@@ -56,7 +56,11 @@ class Player(private val context: Context, private val uri: Uri, knownMs: Long) 
 
     fun tick() {
         val m = mp ?: return
-        if (m.isPlaying) state = state.copy(positionMs = m.currentPosition.toLong())
+        if (m.isPlaying) {
+            val pos = m.currentPosition.toLong()
+            // Some formats report a position a little past the end; never show more than the length.
+            state = state.copy(positionMs = if (state.durationMs > 0) minOf(pos, state.durationMs) else pos)
+        }
     }
 
     fun release() {
