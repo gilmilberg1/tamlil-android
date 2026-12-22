@@ -140,6 +140,6 @@ private fun PlayerBar(p: PlayerState, a: ResultActions, modifier: Modifier) {
             Box(Modifier.fillMaxWidth(f).height(4.dp).background(Ink.lavender, RoundedCornerShape(2.dp)))
         }
         Spacer(Modifier.width(12.dp))
-        T("${duration(p.positionMs)} / ${duration(p.durationMs)}", Type.small)
+        T("${duration(p.positionMs)} / ${duration(p.durationMs)}", Type.small.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr))
     }
 }
