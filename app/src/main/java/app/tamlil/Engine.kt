@@ -52,6 +52,9 @@ class Engine(private val context: Context, private val store: Store) {
     val progress: StateFlow<Progress?> = _progress
     private val _left = MutableStateFlow<Int?>(null)
     val left: StateFlow<Int?> = _left
+    private val _engine = MutableStateFlow("whisper")
+    /** "gemini" or "whisper": which engine the cloud uses now. */
+    val engine: StateFlow<String> = _engine
     private val _saved = MutableStateFlow(0)
     /** Goes up every time a transcript is saved, so lists can reload. */
     val saved: StateFlow<Int> = _saved
@@ -71,7 +74,12 @@ class Engine(private val context: Context, private val store: Store) {
     }
 
     fun refreshLeft() {
-        scope.launch { Api.left()?.let { _left.value = it } }
+        scope.launch {
+            Api.quota()?.let { q ->
+                q.left?.let { _left.value = it }
+                _engine.value = q.engine
+            }
+        }
     }
 
     fun start(recordings: List<Recording>) {
@@ -194,6 +202,7 @@ class Engine(private val context: Context, private val store: Store) {
             try {
                 val a = Api.transcribe(store.deviceId, p.seconds, bytes, if (wav) "audio/wav" else "audio/mp4")
                 a.left?.let { _left.value = it }
+                a.engine?.let { _engine.value = it }
                 return a.segments.map {
                     Segment(p.offsetSeconds + it.start, p.offsetSeconds + minOf(it.end, p.seconds), it.text)
                 }

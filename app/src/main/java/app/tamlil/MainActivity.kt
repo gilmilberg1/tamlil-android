@@ -152,6 +152,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
     val progress by engine.progress.collectAsState()
     val left by engine.left.collectAsState()
     val saved by engine.saved.collectAsState()
+    val engineName by engine.engine.collectAsState()
 
     fun rescan() {
         scope.launch {
@@ -284,7 +285,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
                     RecordingsScreen(
                         RecordingsState(
                             recordings, keys, query, source, folder?.first, folder?.second, selected, scanning,
-                            access || store.pickedTrees.isNotEmpty(), left?.let { it / 60 }, matches,
+                            access || store.pickedTrees.isNotEmpty(), left?.let { it / 60 }, matches, engineName,
                         ),
                         RecordingsActions(
                             onQuery = { query = it },

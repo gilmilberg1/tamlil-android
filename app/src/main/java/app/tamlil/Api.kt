@@ -11,7 +11,10 @@ object Api {
 
     class Refused(val code: Int, val error: String, val left: Int?) : IOException("$code $error")
 
-    data class Answer(val segments: List<Segment>, val left: Int?)
+    data class Answer(val segments: List<Segment>, val left: Int?, val engine: String?)
+
+    /** Whisper minutes left today (the fallback), and which engine transcribes now. */
+    data class Quota(val left: Int?, val engine: String)
 
     fun transcribe(device: String, seconds: Double, audio: ByteArray, contentType: String): Answer {
         val secs = kotlin.math.ceil(seconds).toInt().coerceAtLeast(1)
@@ -41,19 +44,19 @@ object Api {
                 val t = o.optString("text").trim()
                 if (t.isNotEmpty()) segs.add(Segment(0.0, seconds, t))
             }
-            return Answer(segs, if (o.has("left")) o.optInt("left") else null)
+            return Answer(segs, if (o.has("left")) o.optInt("left") else null, o.optString("engine").ifEmpty { null })
         } finally {
             c.disconnect()
         }
     }
 
-    /** Seconds of transcription left today for the whole account, or null when offline. */
-    fun left(): Int? = runCatching {
+    fun quota(): Quota? = runCatching {
         val c = URL("$BASE/quota").openConnection() as HttpURLConnection
         c.connectTimeout = 8_000
         c.readTimeout = 8_000
         try {
-            JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optInt("left")
+            val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            Quota(if (o.has("left")) o.optInt("left") else null, o.optString("engine", "whisper"))
         } finally {
             c.disconnect()
         }
