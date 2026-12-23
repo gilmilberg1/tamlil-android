@@ -119,6 +119,13 @@ class ScreenshotTest {
         }
     }
 
+    @Test fun improving() = shot("9-improving") {
+        WorkingScreen(
+            Progress(recs[3], Progress.Phase.Improving, 1f, 0, 1, segs[0].text + " " + segs[1].text + " " + segs[2].text, totalKnown = true),
+            {}, {}, {},
+        )
+    }
+
     @Test fun access() = shot("5-access") { AccessScreen({}, {}) }
 
     @Test fun transcripts() = shot("6-transcripts") {

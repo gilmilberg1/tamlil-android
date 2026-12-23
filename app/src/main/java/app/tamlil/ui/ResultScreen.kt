@@ -78,7 +78,7 @@ fun ResultScreen(t: Transcript, player: PlayerState, a: ResultActions, notice: S
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         T(dayLabel(t.created), Type.day.copy(fontSize = 18.sp, fontFamily = if (dayLabel(t.created).any { it.isDigit() }) Heebo else Gveret))
                         Spacer(Modifier.width(6.dp))
-                        T("· ${duration(t.durationMs)} · ${String.format(Locale.ROOT, "%,d", t.words)} מילים", Type.small)
+                        T("· ${duration(t.durationMs)} · ${String.format(Locale.ROOT, "%,d", t.words)} מילים · ${if (t.engine == "gemini") "Gemini" else "Whisper"}", Type.small)
                     }
                     if (sourceLabel != null) T(sourceLabel, Type.small.copy(color = Ink.lilac), maxLines = 1)
                 }

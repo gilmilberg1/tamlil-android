@@ -29,7 +29,7 @@ class Store(private val context: Context) {
     fun save(t: Transcript) {
         val o = JSONObject()
             .put("id", t.id).put("key", t.key).put("uri", t.uri).put("title", t.title).put("ext", t.ext)
-            .put("duration", t.durationMs).put("created", t.created)
+            .put("duration", t.durationMs).put("created", t.created).put("engine", t.engine)
         val a = JSONArray()
         t.segments.forEach { a.put(JSONObject().put("s", it.start).put("e", it.end).put("t", it.text)) }
         o.put("segments", a)
@@ -54,6 +54,7 @@ class Store(private val context: Context) {
         return Transcript(
             o.getString("id"), o.getString("key"), o.getString("uri"), o.getString("title"),
             o.optString("ext"), o.optLong("duration"), o.getLong("created"), segs,
+            o.optString("engine", "whisper"),
         )
     }
 

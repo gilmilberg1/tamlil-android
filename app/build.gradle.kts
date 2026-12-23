@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Raise versionCode on every release so updates install over the old version.
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     buildTypes {

@@ -280,8 +280,41 @@ object Audio {
         return pieces
     }
 
+    /** A long stretch of the converted recording as .m4a, read from disk bit by bit (for Gemini). */
+    fun encodeM4aFromFile(pcmFile: File, start: Long, count: Long, tmp: File): ByteArray {
+        RandomAccessFile(pcmFile, "r").use { raf ->
+            raf.seek(start * 2)
+            var left = count
+            val chunk = ByteArray(32_768)
+            return encodeM4aStream(tmp) { dst ->
+                val want = minOf(dst.size.toLong(), left).toInt()
+                if (want <= 0) return@encodeM4aStream 0
+                var got = 0
+                while (got < want * 2) {
+                    val n = raf.read(chunk, 0, minOf(chunk.size, want * 2 - got))
+                    if (n <= 0) break
+                    ByteBuffer.wrap(chunk, 0, n).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(dst, got / 2, n / 2)
+                    got += n
+                }
+                left -= got / 2
+                got / 2
+            }
+        }
+    }
+
     /** A piece as AAC in an .m4a box (about 4 KB a second). */
     fun encodeM4a(samples: ShortArray, tmp: File): ByteArray {
+        var pos = 0
+        return encodeM4aStream(tmp) { dst ->
+            val n = minOf(dst.size, samples.size - pos)
+            if (n > 0) System.arraycopy(samples, pos, dst, 0, n)
+            pos += maxOf(n, 0)
+            maxOf(n, 0)
+        }
+    }
+
+    /** Encodes 16 kHz mono samples that [read] fills into its array (returning how many, 0 at the end). */
+    private fun encodeM4aStream(tmp: File, read: (ShortArray) -> Int): ByteArray {
         val mime = MediaFormat.MIMETYPE_AUDIO_AAC
         val fmt = MediaFormat.createAudioFormat(mime, RATE, 1).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -295,7 +328,8 @@ object Audio {
         var trackIdx = -1
         var muxing = false
         val info = MediaCodec.BufferInfo()
-        var pos = 0
+        var pos = 0L
+        var scratch = ShortArray(0)
         var inputDone = false
         var done = false
         try {
@@ -306,14 +340,14 @@ object Audio {
                         val buf = enc.getInputBuffer(ii)!!
                         buf.clear()
                         val room = buf.remaining() / 2
-                        val n = minOf(room, samples.size - pos)
+                        if (scratch.size != room) scratch = ShortArray(room)
+                        val n = read(scratch)
                         val timeUs = pos * 1_000_000L / RATE
                         if (n <= 0) {
                             enc.queueInputBuffer(ii, 0, 0, timeUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            val bb = buf.order(ByteOrder.LITTLE_ENDIAN)
-                            for (i in 0 until n) bb.putShort(samples[pos + i])
+                            buf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(scratch, 0, n)
                             enc.queueInputBuffer(ii, 0, n * 2, timeUs, 0)
                             pos += n
                         }

@@ -16,13 +16,20 @@ object Api {
     /** Whisper minutes left today (the fallback), and which engine transcribes now. */
     data class Quota(val left: Int?, val engine: String)
 
-    fun transcribe(device: String, seconds: Double, audio: ByteArray, contentType: String): Answer {
+    fun transcribe(device: String, seconds: Double, audio: ByteArray, contentType: String): Answer =
+        post("transcribe", device, seconds, audio, contentType, 90_000)
+
+    /** One request for up to 25 minutes, to Gemini, for the final text. */
+    fun transcribeFull(device: String, seconds: Double, audio: ByteArray): Answer =
+        post("transcribe-full", device, seconds, audio, "audio/mp4", 300_000)
+
+    private fun post(path: String, device: String, seconds: Double, audio: ByteArray, contentType: String, readMs: Int): Answer {
         val secs = kotlin.math.ceil(seconds).toInt().coerceAtLeast(1)
-        val c = URL("$BASE/transcribe?device=$device&seconds=$secs").openConnection() as HttpURLConnection
+        val c = URL("$BASE/$path?device=$device&seconds=$secs").openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.doOutput = true
         c.connectTimeout = 15_000
-        c.readTimeout = 90_000
+        c.readTimeout = readMs
         c.setRequestProperty("content-type", contentType)
         c.setFixedLengthStreamingMode(audio.size)
         try {

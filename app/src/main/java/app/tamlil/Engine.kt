@@ -30,13 +30,14 @@ data class Progress(
     /** False while the file is still being read and [total] is only a guess. */
     val totalKnown: Boolean = false,
 ) {
-    enum class Phase { Reading, Sending, Done, Failed }
+    enum class Phase { Reading, Sending, Improving, Done, Failed }
 
     /** 0..1 for the ring: mostly pieces done, with a small part for reading the file. */
     val fraction: Float
         get() = when (phase) {
             Phase.Reading -> 0.05f * decoded
             Phase.Sending -> (0.05f * decoded + 0.95f * (if (total == 0) 0f else done / total.toFloat())).coerceAtMost(if (totalKnown) 1f else 0.97f)
+            Phase.Improving -> 0.97f + 0.03f * (if (total == 0) 0f else done / total.toFloat())
             Phase.Done -> 1f
             Phase.Failed -> 0f
         }
@@ -53,6 +54,13 @@ class Engine(private val context: Context, private val store: Store) {
     private val _left = MutableStateFlow<Int?>(null)
     val left: StateFlow<Int?> = _left
     private val _engine = MutableStateFlow("whisper")
+    /** Set when Gemini's free requests for today are used up (it allows 25 a day). */
+    private val _geminiOutDay = MutableStateFlow<String?>(null)
+    val geminiOut: StateFlow<String?> = _geminiOutDay
+    private fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply {
+        timeZone = java.util.TimeZone.getTimeZone("America/Los_Angeles")
+    }.format(java.util.Date())
+    fun geminiAvailableToday(): Boolean = _engine.value == "gemini" && _geminiOutDay.value != today()
     /** "gemini" or "whisper": which engine the cloud uses now. */
     val engine: StateFlow<String> = _engine
     private val _saved = MutableStateFlow(0)
@@ -162,7 +170,11 @@ class Engine(private val context: Context, private val store: Store) {
             if (id != run) return
             val all = ArrayList<Segment>()
             pcm.pieces.forEach { p -> results[p.index]?.let { all.addAll(it) } }
-            finish(id, r, pcm, all)
+            // The quick text came from Whisper. Now Gemini writes the final text: one request
+            // for each 25 minutes of the recording, because its free tier allows 25 a day.
+            val better = if (geminiAvailableToday() && pcm.pieces.isNotEmpty()) improve(id, tmp, pcm) else null
+            if (id != run) return
+            if (better != null) finish(id, r, pcm, better, "gemini") else finish(id, r, pcm, all, "whisper")
         } catch (e: Api.Refused) {
             val msg = if (e.error == "daily_limit") "נגמרו הדקות של היום. אפשר להמשיך מחר אחרי 02:00."
             else "השירות לא הצליח לתמלל את ההקלטה הזאת (${e.code})."
@@ -180,6 +192,46 @@ class Engine(private val context: Context, private val store: Store) {
     }
 
     /** The text so far: every piece in order, up to the first one still missing. */
+    /** Gemini's text for the whole recording, or null to keep Whisper's (limit reached, failure). */
+    private fun improve(id: Long, tmp: File, pcm: Pcm): List<Segment>? {
+        val maxSamples = 25L * 60 * RATE
+        val groups = ArrayList<Pair<Long, Long>>() // start, count in samples
+        var gStart = pcm.pieces.first().start
+        var gEnd = gStart
+        for (p in pcm.pieces) {
+            val pEnd = p.start + p.count
+            if (pEnd - gStart > maxSamples && gEnd > gStart) {
+                groups.add(gStart to (gEnd - gStart))
+                gStart = p.start
+            }
+            gEnd = pEnd
+        }
+        groups.add(gStart to (gEnd - gStart))
+        set(id) { it.copy(phase = Progress.Phase.Improving, done = 0, total = groups.size, totalKnown = true) }
+        val out = ArrayList<Segment>()
+        for ((i, g) in groups.withIndex()) {
+            if (id != run) return null
+            val (start, count) = g
+            val offset = start / RATE.toDouble()
+            val seconds = count / RATE.toDouble()
+            val bytes = try {
+                Audio.encodeM4aFromFile(tmp, start, count, File(context.cacheDir, "full-${System.nanoTime()}.m4a"))
+            } catch (e: Exception) { return null }
+            val answer = try {
+                Api.transcribeFull(store.deviceId, seconds, bytes)
+            } catch (e: Api.Refused) {
+                if (e.error == "gemini_limit") _geminiOutDay.value = today()
+                return null
+            } catch (e: Exception) {
+                return null
+            }
+            if (answer.segments.isEmpty()) return null
+            answer.segments.forEach { out.add(Segment(offset + it.start, offset + minOf(it.end, seconds), it.text)) }
+            set(id) { it.copy(done = i + 1) }
+        }
+        return out
+    }
+
     private fun partialText(results: Map<Int, List<Segment>>): String {
         val sb = StringBuilder()
         var i = 0
@@ -218,12 +270,12 @@ class Engine(private val context: Context, private val store: Store) {
         }
     }
 
-    private fun finish(id: Long, r: Recording, pcm: Pcm, segments: List<Segment>) {
+    private fun finish(id: Long, r: Recording, pcm: Pcm, segments: List<Segment>, engine: String = "whisper") {
         if (id != run) return
         val t = Transcript(
             id = Store.newId(), key = r.key, uri = r.uri.toString(), title = r.name, ext = r.ext,
             durationMs = if (r.durationMs > 0) r.durationMs else (pcm.seconds * 1000).toLong(),
-            created = System.currentTimeMillis(), segments = segments,
+            created = System.currentTimeMillis(), segments = segments, engine = engine,
         )
         store.save(t)
         _saved.value = _saved.value + 1

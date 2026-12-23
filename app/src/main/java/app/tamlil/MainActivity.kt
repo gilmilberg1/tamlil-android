@@ -153,6 +153,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
     val left by engine.left.collectAsState()
     val saved by engine.saved.collectAsState()
     val engineName by engine.engine.collectAsState()
+    val geminiOutDay by engine.geminiOut.collectAsState()
 
     fun rescan() {
         scope.launch {
@@ -285,7 +286,7 @@ fun AppRoot(resumes: Int, incoming: List<Uri>, onIncomingTaken: () -> Unit) {
                     RecordingsScreen(
                         RecordingsState(
                             recordings, keys, query, source, folder?.first, folder?.second, selected, scanning,
-                            access || store.pickedTrees.isNotEmpty(), left?.let { it / 60 }, matches, engineName,
+                            access || store.pickedTrees.isNotEmpty(), left?.let { it / 60 }, matches, engineName, geminiOutDay != null && !engine.geminiAvailableToday(),
                         ),
                         RecordingsActions(
                             onQuery = { query = it },

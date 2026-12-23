@@ -40,6 +40,8 @@ data class Transcript(
     val durationMs: Long,
     val created: Long,
     val segments: List<Segment>,
+    /** "gemini" or "whisper": which engine wrote this text. */
+    val engine: String = "whisper",
 ) {
     val text: String get() = segments.joinToString(" ") { it.text }
     val words: Int get() = text.split(Regex("\\s+")).count { it.isNotBlank() }

@@ -45,6 +45,8 @@ data class RecordingsState(
     val textMatches: Set<String> = emptySet(),
     /** "gemini" when Google's engine transcribes; then there are no Whisper minutes to show. */
     val engine: String = "whisper",
+    /** True when Gemini's 25 free requests for today are used up. */
+    val geminiOut: Boolean = false,
 )
 
 class RecordingsActions(
@@ -89,7 +91,11 @@ fun RecordingsScreen(s: RecordingsState, a: RecordingsActions, bottom: @Composab
                     }
                     if (s.engine == "gemini" || s.leftMinutes != null) {
                         T(
-                            if (s.engine == "gemini") "מתמלל עם Gemini" else "נשאר היום ${s.leftMinutes} דק׳", Type.small.copy(color = Ink.lavender),
+                            when {
+                                s.engine == "gemini" && s.geminiOut -> "Gemini נגמר להיום"
+                                s.engine == "gemini" -> "מתמלל עם Gemini"
+                                else -> "נשאר היום ${s.leftMinutes} דק׳"
+                            }, Type.small.copy(color = Ink.lavender),
                             Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }

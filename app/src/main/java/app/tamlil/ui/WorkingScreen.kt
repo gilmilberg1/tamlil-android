@@ -78,6 +78,7 @@ private fun caption(p: Progress): String = when (p.phase) {
         val more = if (p.queued > 0) " · עוד ${p.queued} בתור" else ""
         if (p.totalKnown) "${p.total} חלקים מתומללים במקביל$more" else "קורא את ההקלטה ושולח חלקים במקביל$more"
     }
+    Progress.Phase.Improving -> "הטקסט הראשון מוכן. Gemini משפר אותו עכשיו"
     Progress.Phase.Done -> "התמלול מוכן"
     Progress.Phase.Failed -> "התמלול נעצר"
 }
@@ -100,6 +101,7 @@ private fun Ring(f: Float, p: Progress, modifier: Modifier) {
             val sub = when (p.phase) {
                 Progress.Phase.Sending -> "חלק ${p.done} מתוך ${if (p.totalKnown) "" else "~"}${p.total}"
                 Progress.Phase.Reading -> "מכין"
+                Progress.Phase.Improving -> "משפר עם Gemini"
                 else -> ""
             }
             if (sub.isNotEmpty()) T(sub, Type.label.copy(color = Ink.lavender))
@@ -167,7 +169,14 @@ fun WorkingPill(p: Progress, onClick: () -> Unit) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             T("מתמלל: ${p.recording.name}", Type.bodyMedium.copy(fontSize = 14.sp), maxLines = 1)
-            T(if (p.queued > 0) "עוד ${p.queued} בתור" else "${(p.fraction * 100).roundToInt()}%", Type.small)
+            T(
+                when {
+                    p.queued > 0 -> "עוד ${p.queued} בתור"
+                    p.phase == Progress.Phase.Improving -> "משפר עם Gemini"
+                    else -> "${(p.fraction * 100).roundToInt()}%"
+                },
+                Type.small,
+            )
         }
         LineIcon(Icons.chevron, Ink.lavender, 18.dp, stroke = 2f)
     }
