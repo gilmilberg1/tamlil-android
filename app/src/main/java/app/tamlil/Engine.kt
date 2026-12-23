@@ -27,14 +27,16 @@ data class Progress(
     val error: String? = null,
     val result: Transcript? = null,
     val queued: Int = 0,
+    /** False while the file is still being read and [total] is only a guess. */
+    val totalKnown: Boolean = false,
 ) {
     enum class Phase { Reading, Sending, Done, Failed }
 
-    /** 0..1 for the ring: reading the file is the first 15%. */
+    /** 0..1 for the ring: mostly pieces done, with a small part for reading the file. */
     val fraction: Float
         get() = when (phase) {
-            Phase.Reading -> 0.15f * decoded
-            Phase.Sending -> 0.15f + 0.85f * (if (total == 0) 0f else done / total.toFloat())
+            Phase.Reading -> 0.05f * decoded
+            Phase.Sending -> (0.05f * decoded + 0.95f * (if (total == 0) 0f else done / total.toFloat())).coerceAtMost(if (totalKnown) 1f else 0.97f)
             Phase.Done -> 1f
             Phase.Failed -> 0f
         }
@@ -112,22 +114,46 @@ class Engine(private val context: Context, private val store: Store) {
 
     private suspend fun runOne(id: Long, r: Recording) {
         val queued = synchronized(queue) { queue.size }
-        synchronized(this) { if (id == run) _progress.value = Progress(r, Progress.Phase.Reading, queued = queued) else return }
+        // A first guess at the number of pieces, until the whole file has been read.
+        val guess = if (r.durationMs > 0) maxOf(1, kotlin.math.ceil(r.durationMs / 24_000.0).toInt()) else 0
+        synchronized(this) { if (id == run) _progress.value = Progress(r, Progress.Phase.Reading, total = guess, queued = queued) else return }
         val tmp = File(context.cacheDir, "pcm-${System.nanoTime()}.raw")
+        val results = java.util.concurrent.ConcurrentHashMap<Int, List<Segment>>()
         try {
-            val pcm = Audio.decode(context, r.uri, tmp, { id != run }) { f -> set(id) { it.copy(decoded = f) } }
-            val pieces = Audio.split(pcm)
-            if (pieces.isEmpty()) {
-                finish(id, r, pcm, emptyList())
-                return
+            val pcm: Pcm = kotlinx.coroutines.coroutineScope {
+                val pieces = kotlinx.coroutines.channels.Channel<Piece>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val gate = Semaphore(6)
+                // Sends each piece the moment it is cut, while the rest of the file is still being read.
+                val sender = launch(Dispatchers.IO) {
+                    val jobs = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+                    for (p in pieces) {
+                        jobs += async(Dispatchers.IO) {
+                            gate.withPermit {
+                                if (id != run) throw kotlinx.coroutines.CancellationException("stopped")
+                                val segs = sendPiece(id, tmp, p)
+                                results[p.index] = segs
+                                val text = partialText(results)
+                                set(id) { it.copy(done = results.size, partial = text) }
+                            }
+                        }
+                    }
+                    jobs.awaitAll()
+                }
+                val decoded = Audio.decode(
+                    context, r.uri, tmp, { id != run || !isActive },
+                    onPiece = { p ->
+                        pieces.trySend(p)
+                        set(id) { it.copy(phase = Progress.Phase.Sending, total = maxOf(it.total, p.index + 1)) }
+                    },
+                ) { f -> set(id) { it.copy(decoded = f) } }
+                pieces.close()
+                set(id) { it.copy(total = decoded.pieces.size, totalKnown = true) }
+                sender.join()
+                decoded
             }
-            set(id) { it.copy(phase = Progress.Phase.Sending, total = pieces.size) }
-            val results = arrayOfNulls<List<Segment>>(pieces.size)
-            val gate = Semaphore(6)
-            coroutinesFor(id, pieces, gate, pcm, results)
             if (id != run) return
             val all = ArrayList<Segment>()
-            pieces.forEach { p -> results[p.index]?.let { all.addAll(it) } }
+            pcm.pieces.forEach { p -> results[p.index]?.let { all.addAll(it) } }
             finish(id, r, pcm, all)
         } catch (e: Api.Refused) {
             val msg = if (e.error == "daily_limit") "נגמרו הדקות של היום. אפשר להמשיך מחר אחרי 02:00."
@@ -145,35 +171,20 @@ class Engine(private val context: Context, private val store: Store) {
         }
     }
 
-    private suspend fun coroutinesFor(id: Long, pieces: List<Piece>, gate: Semaphore, pcm: Pcm, results: Array<List<Segment>?>) {
-        kotlinx.coroutines.coroutineScope {
-            pieces.map { p ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        if (id != run) throw kotlinx.coroutines.CancellationException("stopped")
-                        val segs = sendPiece(id, pcm, p)
-                        results[p.index] = segs
-                        val done = results.count { it != null }
-                        val text = partialText(results)
-                        set(id) { it.copy(done = done, partial = text) }
-                    }
-                }
-            }.awaitAll()
-        }
-    }
-
     /** The text so far: every piece in order, up to the first one still missing. */
-    private fun partialText(results: Array<List<Segment>?>): String {
+    private fun partialText(results: Map<Int, List<Segment>>): String {
         val sb = StringBuilder()
-        for (r in results) {
-            if (r == null) break
+        var i = 0
+        while (true) {
+            val r = results[i] ?: break
             r.forEach { sb.append(it.text).append(' ') }
+            i++
         }
         return sb.toString().trim()
     }
 
-    private suspend fun sendPiece(id: Long, pcm: Pcm, p: Piece): List<Segment> {
-        val samples = pcm.read(p.start, p.count)
+    private suspend fun sendPiece(id: Long, pcmFile: File, p: Piece): List<Segment> {
+        val samples = Pcm(pcmFile, 0, FloatArray(0)).read(p.start, p.count)
         var attempt = 0
         while (true) {
             if (id != run) throw kotlinx.coroutines.CancellationException("stopped")

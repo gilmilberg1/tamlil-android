@@ -21,7 +21,7 @@ const val RATE = 16000
 const val FRAME = 1600 // 100 ms at 16 kHz
 
 /** A recording turned into 16 kHz mono PCM in a temporary file, with its loudness every 100 ms. */
-class Pcm(val file: File, val samples: Long, val rms: FloatArray) {
+class Pcm(val file: File, val samples: Long, val rms: FloatArray, val pieces: List<Piece> = emptyList()) {
     val seconds: Double get() = samples / RATE.toDouble()
 
     fun read(start: Long, count: Int): ShortArray {
@@ -52,8 +52,18 @@ object Audio {
     /**
      * Decodes any audio Android can read (AMR, OPUS/OGG, M4A/AAC, MP3, WAV, 3GP, FLAC...)
      * to 16 kHz mono. [onProgress] gets 0..1 as the file is read.
+     *
+     * While it reads, it already cuts the recording into pieces at quiet moments and hands
+     * each one to [onPiece] as soon as it is on disk, so sending starts long before the whole
+     * file is read. The first pieces are short (about 10 and 18 seconds) so text shows quickly;
+     * after that they are about 25 seconds (never over 29), which keeps the minutes the same.
      */
-    fun decode(context: Context, uri: Uri, tmp: File, cancelled: () -> Boolean = { false }, onProgress: (Float) -> Unit = {}): Pcm {
+    fun decode(
+        context: Context, uri: Uri, tmp: File,
+        cancelled: () -> Boolean = { false },
+        onPiece: (Piece) -> Unit = {},
+        onProgress: (Float) -> Unit = {},
+    ): Pcm {
         val ex = MediaExtractor()
         ex.setDataSource(context, uri, null)
         var track = -1
@@ -74,12 +84,61 @@ object Audio {
         var channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
         var isFloat = false
 
-        val out = BufferedOutputStream(FileOutputStream(tmp), 1 shl 16)
+        val out = FileOutputStream(tmp)
+        val buf = ByteArray(1 shl 15)
+        var bufPos = 0
         val rms = ArrayList<Float>()
         var frameSum = 0.0
         var frameN = 0
         var written = 0L
-        val outBytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+        val pieces = ArrayList<Piece>()
+        var startFrame = 0
+        var cuts = 0
+
+        fun flush() {
+            if (bufPos > 0) { out.write(buf, 0, bufPos); bufPos = 0 }
+            out.flush()
+        }
+
+        fun emitPiece(fromFrame: Int, toFrame: Int) {
+            val loud = (fromFrame until minOf(toFrame, rms.size)).maxOfOrNull { rms[it] } ?: 0f
+            val start = fromFrame.toLong() * FRAME
+            val count = (minOf(toFrame.toLong() * FRAME, written) - start).toInt()
+            if (loud > 0.004f && count > RATE / 2) {
+                val p = Piece(pieces.size, start, count)
+                pieces.add(p)
+                flush()
+                onPiece(p)
+            }
+        }
+
+        // Shortest and longest piece, in 100 ms frames, for the n-th cut.
+        fun limits(k: Int): Pair<Int, Int> = when (k) {
+            0 -> 70 to 120
+            1 -> 140 to 220
+            else -> 180 to 290
+        }
+
+        fun cut(final: Boolean) {
+            while (true) {
+                val (mn, mx) = limits(cuts)
+                val avail = rms.size - startFrame
+                if (avail <= 0) return
+                if (avail <= mx) {
+                    if (final) { emitPiece(startFrame, rms.size); startFrame = rms.size }
+                    return
+                }
+                var best = startFrame + (mn + mx) / 2
+                var bestE = Float.MAX_VALUE
+                for (f in (startFrame + mn) until (startFrame + mx)) {
+                    val e = (rms[f - 1] + rms[f] + rms[f + 1]) / 3f
+                    if (e < bestE) { bestE = e; best = f }
+                }
+                emitPiece(startFrame, best)
+                startFrame = best
+                cuts++
+            }
+        }
 
         // Streaming resampler with a gentle low-pass in front (one pole near 7 kHz).
         var step = inRate / RATE.toDouble()
@@ -90,12 +149,17 @@ object Audio {
         var t = 0.0
 
         fun emit(y: Float) {
-            val s = (y.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-            outBytes.clear(); outBytes.putShort(s)
-            out.write(outBytes.array(), 0, 2)
+            val v = (y.coerceIn(-1f, 1f) * 32767f).toInt()
+            buf[bufPos] = (v and 0xFF).toByte()
+            buf[bufPos + 1] = ((v shr 8) and 0xFF).toByte()
+            bufPos += 2
+            if (bufPos == buf.size) { out.write(buf, 0, bufPos); bufPos = 0 }
             written++
             frameSum += y * y; frameN++
-            if (frameN == FRAME) { rms.add(sqrt(frameSum / FRAME).toFloat()); frameSum = 0.0; frameN = 0 }
+            if (frameN == FRAME) {
+                rms.add(sqrt(frameSum / FRAME).toFloat()); frameSum = 0.0; frameN = 0
+                cut(false)
+            }
         }
 
         fun push(x0: Float) {
@@ -172,15 +236,17 @@ object Audio {
                     }
                 }
             }
+            if (frameN > 0) rms.add(sqrt(frameSum / frameN).toFloat())
+            cut(true)
+            flush()
         } finally {
-            out.close()
+            runCatching { out.close() }
             runCatching { codec.stop() }
             codec.release()
             ex.release()
         }
-        if (frameN > 0) rms.add(sqrt(frameSum / frameN).toFloat())
         onProgress(1f)
-        return Pcm(tmp, written, rms.toFloatArray())
+        return Pcm(tmp, written, rms.toFloatArray(), pieces)
     }
 
     /**

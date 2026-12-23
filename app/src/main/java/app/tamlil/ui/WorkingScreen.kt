@@ -76,7 +76,7 @@ private fun caption(p: Progress): String = when (p.phase) {
     Progress.Phase.Reading -> "קורא את ההקלטה בטלפון"
     Progress.Phase.Sending -> {
         val more = if (p.queued > 0) " · עוד ${p.queued} בתור" else ""
-        "${p.total} חלקים מתומללים במקביל$more"
+        if (p.totalKnown) "${p.total} חלקים מתומללים במקביל$more" else "קורא את ההקלטה ושולח חלקים במקביל$more"
     }
     Progress.Phase.Done -> "התמלול מוכן"
     Progress.Phase.Failed -> "התמלול נעצר"
@@ -98,7 +98,7 @@ private fun Ring(f: Float, p: Progress, modifier: Modifier) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             T("${(f * 100).roundToInt()}%", Type.title.copy(fontSize = 46.sp))
             val sub = when (p.phase) {
-                Progress.Phase.Sending -> "חלק ${p.done} מתוך ${p.total}"
+                Progress.Phase.Sending -> "חלק ${p.done} מתוך ${if (p.totalKnown) "" else "~"}${p.total}"
                 Progress.Phase.Reading -> "מכין"
                 else -> ""
             }
