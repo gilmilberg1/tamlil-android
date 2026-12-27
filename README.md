@@ -12,6 +12,7 @@ Download: https://github.com/gilmilberg1/tamlil-android/releases/latest/download
   glass, Heebo, Gveret Levin for day names, RTL bottom bar, no X or plus icons).
 - The transcription Worker lives in the owner's Cloudflare account (`tamlil` Worker + D1 `tamlil`).
 - CI builds an unsigned APK into a draft release. It is signed outside CI with a key that never
-  enters this public repo, and the signed APK in `dist/` is published by `publish.yml`.
+  enters this public repo. The signed APK lives on the `downloads` branch, whose `publish.yml`
+  makes it the latest release.
 
 Fonts: Heebo and Gveret Levin, both under the SIL Open Font License (see `licenses/`).
