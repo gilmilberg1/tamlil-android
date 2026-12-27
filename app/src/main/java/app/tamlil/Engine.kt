@@ -60,7 +60,9 @@ class Engine(private val context: Context, private val store: Store) {
     private fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply {
         timeZone = java.util.TimeZone.getTimeZone("America/Los_Angeles")
     }.format(java.util.Date())
-    fun geminiAvailableToday(): Boolean = _engine.value == "gemini" && _geminiOutDay.value != today()
+    // Try Gemini on every recording unless it hit its daily limit today. The server answers
+    // no_gemini when it has no key, and then the Whisper text stays.
+    fun geminiAvailableToday(): Boolean = _geminiOutDay.value != today()
     /** "gemini" or "whisper": which engine the cloud uses now. */
     val engine: StateFlow<String> = _engine
     private val _saved = MutableStateFlow(0)
@@ -254,7 +256,6 @@ class Engine(private val context: Context, private val store: Store) {
             try {
                 val a = Api.transcribe(store.deviceId, p.seconds, bytes, if (wav) "audio/wav" else "audio/mp4")
                 a.left?.let { _left.value = it }
-                a.engine?.let { _engine.value = it }
                 return a.segments.map {
                     Segment(p.offsetSeconds + it.start, p.offsetSeconds + minOf(it.end, p.seconds), it.text)
                 }
