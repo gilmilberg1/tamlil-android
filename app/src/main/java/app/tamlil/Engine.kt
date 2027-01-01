@@ -70,6 +70,7 @@ class Engine(private val context: Context, private val store: Store) {
     val saved: StateFlow<Int> = _saved
 
     private val queue = ArrayDeque<Recording>()
+    @Volatile private var whisperOut = false
     private var job: Job? = null
     @Volatile private var useWav = false
 
@@ -94,7 +95,7 @@ class Engine(private val context: Context, private val store: Store) {
 
     fun start(recordings: List<Recording>) {
         val p = _progress.value
-        val running = job?.isActive == true && p != null && (p.phase == Progress.Phase.Reading || p.phase == Progress.Phase.Sending)
+        val running = job?.isActive == true && p != null && (p.phase == Progress.Phase.Reading || p.phase == Progress.Phase.Sending || p.phase == Progress.Phase.Improving)
         synchronized(queue) {
             for (r in recordings) {
                 if (queue.none { it.key == r.key } && !(running && p?.recording?.key == r.key)) queue.add(r)
@@ -136,6 +137,7 @@ class Engine(private val context: Context, private val store: Store) {
         val guess = if (r.durationMs > 0) maxOf(1, kotlin.math.ceil(r.durationMs / 24_000.0).toInt()) else 0
         synchronized(this) { if (id == run) _progress.value = Progress(r, Progress.Phase.Reading, total = guess, queued = queued) else return }
         val tmp = File(context.cacheDir, "pcm-${System.nanoTime()}.raw")
+        whisperOut = false
         val results = java.util.concurrent.ConcurrentHashMap<Int, List<Segment>>()
         try {
             val pcm: Pcm = kotlinx.coroutines.coroutineScope {
@@ -174,9 +176,21 @@ class Engine(private val context: Context, private val store: Store) {
             pcm.pieces.forEach { p -> results[p.index]?.let { all.addAll(it) } }
             // The quick text came from Whisper. Now Gemini writes the final text: one request
             // for each 25 minutes of the recording, because its free tier allows 25 a day.
+            // Save the Whisper text first, so the recording keeps a transcript even if the Gemini
+            // step is stopped or fails. Gemini's text then replaces it under the same id.
+            val draftId = Store.newId()
+            if (all.isNotEmpty()) {
+                store.save(transcriptOf(draftId, r, pcm, all, "whisper"))
+                _saved.value = _saved.value + 1
+            }
             val better = if (geminiAvailableToday() && pcm.pieces.isNotEmpty()) improve(id, tmp, pcm) else null
+            if (better == null && all.isEmpty() && whisperOut) throw Api.Refused(429, "daily_limit", 0)
+            if (better != null) {
+                store.save(transcriptOf(draftId, r, pcm, better, "gemini"))
+                _saved.value = _saved.value + 1
+            }
             if (id != run) return
-            if (better != null) finish(id, r, pcm, better, "gemini") else finish(id, r, pcm, all, "whisper")
+            finish(id, r, pcm, better ?: all, if (better != null) "gemini" else "whisper", draftId)
         } catch (e: Api.Refused) {
             val msg = if (e.error == "daily_limit") "נגמרו הדקות של היום. אפשר להמשיך מחר אחרי 02:00."
             else "השירות לא הצליח לתמלל את ההקלטה הזאת (${e.code})."
@@ -260,7 +274,14 @@ class Engine(private val context: Context, private val store: Store) {
                     Segment(p.offsetSeconds + it.start, p.offsetSeconds + minOf(it.end, p.seconds), it.text)
                 }
             } catch (e: Api.Refused) {
-                if (e.error == "daily_limit") throw e
+                if (e.error == "daily_limit") {
+                    // Whisper's minutes for today are used up. If Gemini can still write the text,
+                    // keep reading the file and let Gemini do the whole recording.
+                    if (!geminiAvailableToday()) throw e
+                    _left.value = 0
+                    whisperOut = true
+                    return emptyList()
+                }
                 // If the cloud could not read the .m4a piece, switch to WAV for the rest.
                 if (e.error == "ai_failed" && !wav) { useWav = true; continue }
                 if (++attempt >= 3) throw e
@@ -271,15 +292,15 @@ class Engine(private val context: Context, private val store: Store) {
         }
     }
 
-    private fun finish(id: Long, r: Recording, pcm: Pcm, segments: List<Segment>, engine: String = "whisper") {
+    private fun transcriptOf(tid: String, r: Recording, pcm: Pcm, segments: List<Segment>, engine: String) = Transcript(
+        id = tid, key = r.key, uri = r.uri.toString(), title = r.name, ext = r.ext,
+        durationMs = if (r.durationMs > 0) r.durationMs else (pcm.seconds * 1000).toLong(),
+        created = System.currentTimeMillis(), segments = segments, engine = engine,
+    )
+
+    private fun finish(id: Long, r: Recording, pcm: Pcm, segments: List<Segment>, engine: String, tid: String) {
         if (id != run) return
-        val t = Transcript(
-            id = Store.newId(), key = r.key, uri = r.uri.toString(), title = r.name, ext = r.ext,
-            durationMs = if (r.durationMs > 0) r.durationMs else (pcm.seconds * 1000).toLong(),
-            created = System.currentTimeMillis(), segments = segments, engine = engine,
-        )
-        store.save(t)
-        _saved.value = _saved.value + 1
+        val t = transcriptOf(tid, r, pcm, segments, engine)
         set(id) { it.copy(phase = Progress.Phase.Done, done = it.total, result = t) }
     }
 }
